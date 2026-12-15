@@ -69,7 +69,7 @@ batches, 0 deadlock retries.
   already-copied row during the backfill is lost. Verification catches it (diff 29,751), and the
   cut-over gate refuses to proceed.
 
-Absolute timings are noisy: 9 benchmark agents shared this machine, and Postgres ran in-process
+Absolute timings are noisy: other benchmarks shared this machine, and Postgres ran in-process
 rather than in Docker (see Limits). The counts (lost / failed / diff) don't depend on timing noise.
 
 ## The "before" world and the 3NF target
