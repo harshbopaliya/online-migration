@@ -1,0 +1,24 @@
+name: ci
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: migrate
+          POSTGRES_PASSWORD: migrate
+          POSTGRES_DB: migrate
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U migrate" --health-interval 2s --health-retries 30
+    env:
+      MIGRATE_DSN: postgresql://migrate:migrate@localhost:5432/migrate
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -e ".[dev]"
+      - run: ruff check src tests bench
+      - run: pytest -q

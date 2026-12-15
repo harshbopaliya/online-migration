@@ -1,0 +1,15 @@
+name: online-migration
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: migrate
+      POSTGRES_PASSWORD: migrate
+      POSTGRES_DB: migrate
+    ports:
+      - "55532:5432"
+    command: ["postgres", "-c", "max_connections=200", "-c", "shared_buffers=256MB"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U migrate"]
+      interval: 2s
+      retries: 30

@@ -1,0 +1,83 @@
+# online-migration bench  (PostgreSQL 16.2; 8 writers x 50 ops/s, app statement_timeout 2000 ms; 25% place / 25% status / 25% qty / 5% delete / 20% read)
+
+## expand-contract (this project)   legacy lines: 315221
+  phase             writes  failed   p50 ms   p99 ms   max ms  reads  retried  bounced
+  baseline             906       0      2.1     13.4     23.1    234        0        0
+  expand                53       0      1.9      6.1      7.8     10        0        0
+  dual_write           867       0      5.8     53.2    237.1    225        0        0
+  backfill            6792       0      7.9    528.0   1644.3   1736        0        0
+  verify              2179       0      6.2     11.8     39.4    575        0        0
+  cutover_reads        924       0      6.2     12.4     14.6    230        0        0
+  stop_old_writes     2515       0      6.5     22.0    198.7    646        0        8
+  new_schema_only      918       0      2.6     12.2     35.4    221        0        0
+  contract             171       0      2.3     60.9     78.6     48        0        0
+  after                919       0      2.4     13.6     22.3    227        0        0
+  backfill: 316110 rows in 159 batches of 2000, 65.8s, 4,804 rows/s, throttle 20 ms/batch, batch p50 340 ms, deadlock retries 0
+  verify (live, during load): diff=0  [lines 320333/320333, orders 122742/122742, amount 220875971.22/220875971.22, bad buckets 0+0, differing rows 0+0, sample mismatches 0/1000]  7258 ms
+  stop_old_writes: 174 ms (lock tries 1), contract: 115 ms (lock tries 1)
+  ledger vs final 3NF schema: checked 24792 acknowledged facts, LOST 0 (orders 0, line qty 0, status 0, resurrected deletes 0)
+  totals: writes attempted 16244, failed 0, acknowledged 16244
+
+## naive: copy_then_switch   legacy lines: 315221
+  phase             writes  failed   p50 ms   p99 ms   max ms  reads  retried  bounced
+  baseline             897       0      2.1     12.2     15.5    230        0        0
+  copy                9111       0      2.4     55.2    975.1   2329        0        0
+  after                919       0      2.4     16.2     56.6    220        0        0
+  copy took 33867 ms; writes blocked for 0 ms
+  ledger vs final 3NF schema: checked 17029 acknowledged facts, LOST 13462 (orders 2880, line qty 8124, status 2044, resurrected deletes 414)
+    lost: line 315345: expected (120065, 7), found (120065, 5)
+    lost: line 26072: expected (9888, 9), found (9888, 7)
+    lost: line 310503: expected (118240, 8), found (118240, 3)
+    lost: line 315514: expected (120152, 7), found (120152, 5)
+    lost: line 315535: expected (120163, 1), found (120163, 2)
+  totals: writes attempted 10927, failed 0, acknowledged 10927
+
+## naive: locked_big_bang   legacy lines: 315221
+  phase             writes  failed   p50 ms   p99 ms   max ms  reads  retried  bounced
+  baseline             886       0      2.5     18.4     69.2    224        0        0
+  copy                 285     184   2006.7   2018.7   2021.0     70        0        0   errors={'QueryCanceled': 184}
+  after                863       0      4.3     26.7    106.8    235        0        0
+  copy took 47351 ms; writes blocked for 47351 ms
+  ledger vs final 3NF schema: checked 2948 acknowledged facts, LOST 7 (orders 0, line qty 3, status 3, resurrected deletes 1)
+    lost: order 93648: expected status delivered, found paid
+    lost: order 1897: expected status paid, found pending
+    lost: line 153314: deleted but present
+    lost: line 53931: expected (20627, 3), found (20627, 1)
+    lost: order 67580: expected status pending, found paid
+  totals: writes attempted 2034, failed 184, acknowledged 1850
+
+## naive: backfill first, THEN turn on dual-write   legacy lines: 315221
+  phase             writes  failed   p50 ms   p99 ms   max ms  reads  retried  bounced
+  baseline             889       0      2.3     26.0     46.2    220        0        0
+  expand                64       0      3.5     11.1     11.8     14        0        0
+  backfill           12492       0      2.3     26.5    503.3   3186        0        0
+  verify              5755       0      8.2     36.1    124.4   1472        0        0
+  after                920       0     10.3     29.1     38.8    210        0        0
+  backfill: 315487 rows in 158 batches of 2000, 43.7s, 7,227 rows/s, throttle 20 ms/batch, batch p50 239 ms, deadlock retries 0
+  verify (live, during load): diff=29751  [lines 323169/315485, orders 124258/120289, amount 223183038.01/217671085.05, bad buckets 303+121, differing rows 11470+6571, sample mismatches 56/1000]  19742 ms
+  verify after load stopped: diff=25431  [lines 327033/320472, orders 126330/122936, amount 226293775.30/221593135.78, bad buckets 301+121, differing rows 9807+5614, sample mismatches 54/1000]
+    e.g. order 121662: expected (121662, 'user6806@example.com', 'pending', datetime.datetime(2026, 12, 10, 8, 32, 38, 966426, tzinfo=zoneinfo.ZoneInfo(key='GMT')), '915 Main St', 'Porto', '71781', 'PT') [(318550, 121662, 'SKU-00935', 3, Decimal('391.92')), (318551, 121662, 'SKU-00421', 5, Decimal('159.85')), (318552, 121662, 'SKU-00698', 1, Decimal('24.30'))] got None []
+    e.g. order 123585: expected (123585, 'user18008@example.com', 'pending', datetime.datetime(2026, 12, 10, 8, 32, 59, 201361, tzinfo=zoneinfo.ZoneInfo(key='GMT')), '417 Harbor Rd', 'Austin', '36596', 'US') [(322391, 123585, 'SKU-01888', 1, Decimal('3.94')), (322392, 123585, 'SKU-00714', 5, Decimal('57.21'))] got None []
+  ledger vs legacy table: lost=0 (the old table is still the system of record)
+  ledger vs final 3NF schema: checked 30349 acknowledged facts, LOST 12905 (orders 3394, line qty 8184, status 1102, resurrected deletes 225)
+    lost: line 315795: expected (120296, 3), found None
+    lost: line 315827: expected (120311, 2), found None
+    lost: line 315828: expected (120311, 4), found None
+    lost: line 315829: expected (120311, 3), found None
+    lost: line 315853: expected (120326, 2), found None
+  totals: writes attempted 20120, failed 0, acknowledged 20120
+
+## variant: dual-write + backfill WITHOUT the per-order advisory lock   legacy lines: 315221
+  phase             writes  failed   p50 ms   p99 ms   max ms  reads  retried  bounced
+  baseline             872       0      2.1      6.9     15.7    229        0        0
+  expand                37       0      1.8      4.2      4.2     10        0        0
+  dual_write           887       0      5.2     18.3     62.0    217        0        0
+  backfill            4262       0      5.3    131.3    195.5   1112        0        0
+  verify              1610       0      4.9      9.9     34.0    442        0        0
+  after                929       0      4.8      8.1     14.2    224        0        0
+  backfill: 316122 rows in 159 batches of 2000, 23.8s, 13,278 rows/s, throttle 20 ms/batch, batch p50 123 ms, deadlock retries 0
+  verify (live, during load): diff=0  [lines 318700/318700, orders 121875/121875, amount 219599040.33/219599040.33, bad buckets 0+0, differing rows 0+0, sample mismatches 0/1000]  5380 ms
+  verify after load stopped: diff=0  [lines 320235/320235, orders 122705/122705, amount 220864429.56/220864429.56, bad buckets 0+0, differing rows 0+0, sample mismatches 0/1000]
+  ledger vs legacy table: lost=0 (the old table is still the system of record)
+  ledger vs final 3NF schema: checked 13505 acknowledged facts, LOST 0 (orders 0, line qty 0, status 0, resurrected deletes 0)
+  totals: writes attempted 8597, failed 0, acknowledged 8597
