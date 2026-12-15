@@ -8,6 +8,22 @@ dual-write, backfill under load, verify, cut reads over, stop old writes, then d
 Every acknowledged write is recorded in a ledger. At the end, the ledger is checked against the
 final schema. Under the same load, four naive or variant strategies are measured next to it.
 
+What the migration does, in code:
+
+- Expand: creates a `normalized` schema (`customers`, `addresses`, `products`, `orders`,
+  `order_items`) and a `migration` schema for flags, the phase log and the backfill checkpoint.
+- Dual-write: statement-level triggers rebuild each affected order in 3NF inside the same transaction
+  as the legacy write.
+- Backfill: keyset-paginated batches, each committed with its checkpoint, so a crash resumes from the
+  last committed batch.
+- Verify: one repeatable-read snapshot compares counts, sums, per-bucket checksums and 1,000 random
+  orders rebuilt by independent Python rules. The cut-over requires a diff of zero.
+- Cut over and stop old writes: read and write flags are switched in phases. Old-table writes are
+  rejected with SQLSTATE `55MG1`, and the app redoes those writes on the new schema.
+- Contract and rollback: the legacy table is dropped only after a drain period. Rollback to the
+  legacy table is available until the write cut-over.
+- Baselines: `naive.py` implements the strategies measured in the Results section.
+
 ## Results
 
 From `bench/bench.py` (full output in [`bench/results.txt`](bench/results.txt)). Setup: 120,000
@@ -236,6 +252,9 @@ back would need a reverse backfill.
 
 ## Run it
 
+Requires Python 3.11 or newer. Postgres 16 comes from `docker-compose.yml`, from a `MIGRATE_DSN` you
+provide, or from the in-process `pgserver` fallback described below.
+
 ```bash
 pip install -e ".[dev]"
 docker compose up -d          # Postgres 16 on localhost:55532 (or set MIGRATE_DSN)
@@ -298,3 +317,24 @@ skip.
   latency. Replicas, `pg_repack`-style table swaps and logical replication are not covered.
 - `CREATE INDEX CONCURRENTLY` isn't needed here: the new tables are indexed while empty, and the
   legacy table already had its `order_no` index.
+
+## Project structure
+
+```
+src/migrate3nf/
+  schema.py       SQL for the legacy table, the 3NF target and the sync function
+  migration.py    expand-contract runner: phases, gates, rollback
+  verify.py       snapshot verification: counts, sums, checksums, deep sample
+  app.py          the order service that keeps writing during the migration
+  naive.py        baseline strategies measured in the benchmark
+  workload.py     concurrent writers and the ledger of acknowledged writes
+  seed.py         seeds the legacy table with dirty data
+  db.py           connections, ensure_server (pgserver fallback), DDL with lock_timeout
+bench/bench.py    benchmark; bench/results.txt is its saved output
+tests/            pytest suite (rules, phases, under load)
+docker-compose.yml  Postgres 16 on localhost:55532
+```
+
+## License
+
+MIT, as declared in `pyproject.toml`. The repository does not include a separate LICENSE file.
